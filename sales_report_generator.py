@@ -11,6 +11,8 @@ import requests
 from docx import Document
 from docx.shared import Inches
 from docxtpl import DocxTemplate
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +192,8 @@ def add_key_players_section(
 
 def add_related_products_section(doc: Document, placeholder_text: str, products_data: List[Dict[str, Any]]) -> bool:
     """
-    Adds a 'Related Products' section using a simple table for robust layout.
+    Adds a 'Related Products' section where each product is displayed
+    inside a VML textbox with the specified border color.
     """
     if not products_data:
         return False
@@ -204,23 +207,71 @@ def add_related_products_section(doc: Document, placeholder_text: str, products_
     if not target_paragraph:
         return False
 
+    # Remove placeholder text
     target_paragraph.text = target_paragraph.text.replace(placeholder_text, "")
 
-    # Insert a table before the target paragraph
-    table_anchor = target_paragraph.insert_paragraph_before()
-    table = doc.add_table(rows=1, cols=2)
-    table.autofit = True
-    hdr_cells = table.rows[0].cells
-    hdr_cells[0].text = "Product"
-    hdr_cells[1].text = "Description"
-
     for product in products_data:
-        row_cells = table.add_row().cells
-        row_cells[0].text = str(product.get("name", "Unknown Product"))
-        row_cells[1].text = str(product.get("description", "No description provided."))
+        name = str(product.get("name", "Unknown Product"))
+        desc = str(product.get("description", "No description provided."))
 
-    # Add a blank line after the table for spacing
-    table_anchor.insert_paragraph_before("")
+        # Anchor paragraph before the placeholder for the textbox
+        p = target_paragraph.insert_paragraph_before()
+        p_xml = p._p
+
+        # Build: w:r -> w:pict -> v:shape -> v:textbox -> w:txbxContent -> (w:p name, w:p desc)
+        run = OxmlElement("w:r")
+
+        pict = OxmlElement("w:pict")
+
+        shape = OxmlElement("v:shape")
+        shape.set("id", f"ProductBox_{_sanitize_filename(name)}")
+        # Width roughly matches page content width (~6.5in = 468pt). Height generous for two lines.
+        shape.set("style", "width:468pt;height:80pt;mso-wrap-style:square")
+        shape.set("strokecolor", "#a02b93")
+        shape.set("strokeweight", "1pt")
+        shape.set("fillcolor", "#F2F2F2")
+
+        textbox = OxmlElement("v:textbox")
+        textbox.set("inset", "5pt,5pt,5pt,5pt")
+        # Let text expand if needed
+        textbox.set("style", "mso-fit-shape-to-text:t")
+        shape.append(textbox)
+
+        txbx_content = OxmlElement("w:txbxContent")
+
+        # Name paragraph (bold)
+        name_p = OxmlElement("w:p")
+        name_r = OxmlElement("w:r")
+        name_rpr = OxmlElement("w:rPr")
+        name_b = OxmlElement("w:b")
+        name_rpr.append(name_b)
+        name_r.append(name_rpr)
+        name_t = OxmlElement("w:t")
+        name_t.set(qn("xml:space"), "preserve")
+        name_t.text = name
+        name_r.append(name_t)
+        name_p.append(name_r)
+        txbx_content.append(name_p)
+
+        # Description paragraph (regular)
+        desc_p = OxmlElement("w:p")
+        desc_r = OxmlElement("w:r")
+        desc_t = OxmlElement("w:t")
+        desc_t.set(qn("xml:space"), "preserve")
+        desc_t.text = desc
+        desc_r.append(desc_t)
+        desc_p.append(desc_r)
+        txbx_content.append(desc_p)
+
+        textbox.append(txbx_content)
+        pict.append(shape)
+        run.append(pict)
+        p_xml.append(run)
+
+        # Spacer line between boxes
+        target_paragraph.insert_paragraph_before("")
+
+    logger.info("Related Products section successfully added as textboxes.")
     return True
 
 
